@@ -116,17 +116,29 @@ void check_readable(const string& file, const string& line) {
     exit_error("Cannot read `" + file + "' in `" + line + "'!");
 }
 
-// The four files `<syms> <deps> <seq> <theories>` named in [args], each
-// checked to be readable, so that a command fails before it changes the
-// corpus.
-vector<string> command_files(const string& args, const string& line) {
+// The four files `<syms> <deps> <seq> <theories>` named in [args], and, if
+// [statures] allows it, a fifth, `<statures>`, when the command names one;
+// each checked to be readable, so that a command fails before it changes
+// the corpus.
+vector<string> command_files(const string& args, const string& line,
+  bool statures = false) {
   istringstream in(args);
-  vector<string> files(4);
-  string rest;
-  if (!(in >> files[0] >> files[1] >> files[2] >> files[3]) || (in >> rest))
-    exit_error("Expected four files in `" + line + "'!");
+  vector<string> files;
+  string file;
+  while (in >> file) files.push_back(file);
+  if (files.size() != 4 && !(statures && files.size() == 5))
+    exit_error(string(statures ? "Expected four or five files" :
+                      "Expected four files") + " in `" + line + "'!");
   for (const auto& f : files) check_readable(f, line);
   return files;
+}
+
+// After a command changed the corpus: with a fifth file, the statures of
+// all the theorems become those it gives, as -F's at start-up.
+void set_statures(Session& s, const vector<string>& files) {
+  if (files.size() < 5) return;
+  fill(s.statures.begin(), s.statures.end(), 0);
+  read_statures(files[4], s.corpus.names, s.statures);
 }
 
 // Adds the theorems of [files], as command_files gives them, after the
@@ -253,11 +265,12 @@ void relearn(Session& s, unique_ptr<Predictor>& p, bool kept, long from) {
   }
 }
 
-// Runs the command [line]: `!add <syms> <deps> <seq> <theories>` adds
-// theorems after the others, `!replace <theory> <syms> <deps> <seq>
-// <theories>` removes the theorems of <theory> first, and [p] then ranks as
-// a predictor learning the changed corpus would; `!version`, `!view` and
-// `!drop` change the versions and views.
+// Runs the command [line]: `!add <syms> <deps> <seq> <theories>
+// [<statures>]` adds theorems after the others, `!replace <theory> <syms>
+// <deps> <seq> <theories> [<statures>]` removes the theorems of <theory>
+// first, and [p] then ranks as a predictor learning the changed corpus would
+// (with <statures>, as one started with -F <statures>); `!version`, `!view`
+// and `!drop` change the versions and views.
 void command(Session& s, const string& line, unique_ptr<Predictor>& p) {
   if (!s.growable)
     exit_error("`" + line + "' does not work with -y or -x!");
@@ -270,10 +283,11 @@ void command(Session& s, const string& line, unique_ptr<Predictor>& p) {
   else if (name == "!drop")
     drop_view(s, args, line);
   else if (line.rfind("!add ", 0) == 0) {
-    const vector<string> files = command_files(line.substr(5), line);
+    const vector<string> files = command_files(line.substr(5), line, true);
     const long from = s.corpus.names.size();
     const bool kept = p->forget(from);
     add_theorems(s, files);
+    set_statures(s, files);
     relearn(s, p, kept, from);
   }
   else if (line.rfind("!replace ", 0) == 0) {
@@ -281,8 +295,9 @@ void command(Session& s, const string& line, unique_ptr<Predictor>& p) {
     const string theory = line.substr(9, space - 9);
     if (!valid_theory(theory) || space == string::npos)
       exit_error("Expected `!replace <theory> <syms> <deps> <seq> "
-                 "<theories>', not `" + line + "'!");
-    const vector<string> files = command_files(line.substr(space + 1), line);
+                 "<theories> [<statures>]', not `" + line + "'!");
+    const vector<string> files =
+      command_files(line.substr(space + 1), line, true);
     const long t = s.theories.find(theory);
     // the theory's theorems are cut off the end if they are the last ones,
     // unlearned if the predictor can, else removed
@@ -295,6 +310,7 @@ void command(Session& s, const string& line, unique_ptr<Predictor>& p) {
     else if (t != -1)
       remove_theory(s.corpus, s.statures, s.theories, t);
     add_theorems(s, files);
+    set_statures(s, files);
     relearn(s, p, kept, from);
   }
   else

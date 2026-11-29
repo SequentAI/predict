@@ -1244,8 +1244,41 @@ done
 [ -n "$msg" ] || same_as_fresh t "$queries"$'\n'"$typed_queries" -p mepo -P -F "$WORK/tdag.statures"
 if [ -n "$msg" ]; then fail "!add and !replace" "$msg"; else ok "!add and !replace"; fi
 
+# A fifth file of !add and !replace gives the statures of all the
+# theorems, kept ones included (Base.b1 loses its flag), as -F does at
+# start-up; the answers then differ from those without it.
+printf 'Base.b1:local\nDown.d1:simp\nMid.m1:simp local\n' > "$WORK/down.statures"
+printf 'Base.b2:simp\nScript.n1:local\nScript.n2:simp\n' > "$WORK/new.statures"
+# flagged <c> <queries> <down statures> <new statures> <options...>: the
+# answers of predict started on <c>up with -F tdag.statures to the queries,
+# after `!add <c>down` and after `!replace Script <c>new`, the commands
+# naming the statures files if given
+flagged() {
+  local c=$1 q=$2 down=$3 new=$4
+  shift 4
+  note='with statures' checked ${c}up -L "$WORK/${c}up.thy" -n 20 -S -F "$WORK/tdag.statures" "$@" <<<"$q
+!add $WORK/${c}down.syms $WORK/${c}down.deps $WORK/${c}down.seq $WORK/${c}down.thy${down:+ $down}
+$q
+!replace Script $WORK/${c}new.syms $WORK/${c}new.deps $WORK/${c}new.seq $WORK/${c}new.thy${new:+ $new}
+$q"
+}
+msg=
+for spec in "|$queries|-p mepo" "t|$queries"$'\n'"$typed_queries|-p mepo -P" "|$queries|-p mesh"; do
+  IFS='|' read -r -d '' c q opts <<<"$spec"
+  opts=${opts%$'\n'}
+  out=$(flagged "$c" "$q" "$WORK/down.statures" "$WORK/new.statures" $opts)
+  want="$(checked ${c}up -L "$WORK/${c}up.thy" -n 20 -S -F "$WORK/tdag.statures" $opts <<<"$q")
+12
+$(checked ${c}dag -L "$WORK/${c}dag.thy" -n 20 -S -F "$WORK/down.statures" $opts <<<"$q")
+11
+$(checked ${c}kept -L "$WORK/${c}kept.thy" -n 20 -S -F "$WORK/new.statures" $opts <<<"$q")"
+  [ "$out" = "$want" ] || { msg="$opts: '$out', not '$want'"; break; }
+  [ "$out" != "$(flagged "$c" "$q" "" "" $opts)" ] || { msg="$opts: the statures files changed nothing"; break; }
+done
+if [ -n "$msg" ]; then fail "!add and !replace with statures" "$msg"; else ok "!add and !replace with statures"; fi
+
 # 43. malformed scopes and commands are errors, as are command files giving
-# an earlier theorem a feature, commands need a corpus that can change, so
+# an earlier theorem a feature and statures files with an unknown flag, commands need a corpus that can change, so
 # not -x or -y, and -P still does not work with snapshots
 number=43
 msg=
@@ -1254,12 +1287,23 @@ for q in '[before=2]"p"' '[k=0]"p"' '[k=x]"p"' '[size=3]"p"' '[k=2 k=3]"p"' '[ex
 done
 for c in "!add $WORK/down.syms $WORK/down.deps $WORK/missing.seq $WORK/down.thy" \
          "!replace Script $WORK/missing.syms $WORK/new.deps $WORK/new.seq $WORK/new.thy" \
-         "!replace Script $WORK/new.syms $WORK/missing.deps $WORK/new.seq $WORK/new.thy"; do
+         "!replace Script $WORK/new.syms $WORK/missing.deps $WORK/new.seq $WORK/new.thy" \
+         "!add $WORK/down.syms $WORK/down.deps $WORK/down.seq $WORK/down.thy $WORK/missing.statures"; do
   [ -n "$msg" ] && break
   out=$(run dag -p cosine -L "$WORK/dag.thy" <<<"$c")
   status=$?
   if [ $status -eq 0 ] || [ -n "$out" ] || ! grep -q "Cannot read" "$WORK/stderr"; then
     msg="'$c' with a missing file: exit status $status, output '$out'"
+  fi
+done
+printf 'Down.d1:simp\nDown.d2:rewrite\n' > "$WORK/bad.statures"
+for c in "!add $WORK/down.syms $WORK/down.deps $WORK/down.seq $WORK/down.thy $WORK/bad.statures|Unknown stature" \
+         "!add $WORK/down.syms $WORK/down.deps $WORK/down.seq $WORK/down.thy $WORK/down.statures $WORK/down.thy|Expected four or five files"; do
+  [ -n "$msg" ] && break
+  out=$(run up -p mepo -L "$WORK/up.thy" <<<"${c%|*}")
+  status=$?
+  if [ $status -eq 0 ] || [ -n "$out" ] || ! grep -q "${c#*|}" "$WORK/stderr"; then
+    msg="'${c%|*}': exit status $status, output '$out', stderr '$(head -1 "$WORK/stderr")'"
   fi
 done
 if [ -z "$msg" ]; then
