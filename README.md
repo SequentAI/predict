@@ -193,7 +193,8 @@ id:flag1 flag2 ...
 A flag is `simp` (the theorem is a simplification rule) or `local` (it is
 local to the goal's theory, for instance proved earlier in the same file).
 Ids are written as in `<deps>`. Theorems without a line, and every theorem
-when `-F` is not given, have no flag.
+when `-F` is not given, have no flag. `!add` and `!replace` (below) can give
+new flags.
 
 ### Query scopes
 
@@ -271,8 +272,8 @@ In interactive mode, a line starting with `!` is a command that changes the
 corpus, so that a process can follow a library as it is edited:
 
 ```
-!add <syms> <deps> <seq> <theories>
-!replace <theory> <syms> <deps> <seq> <theories>
+!add <syms> <deps> <seq> <theories> [<statures>]
+!replace <theory> <syms> <deps> <seq> <theories> [<statures>]
 ```
 
 `!add` reads theorems from the four files, in the formats above, and adds
@@ -282,7 +283,10 @@ which are usually the theory's theorems as they now are. Paths are separated
 by single spaces and cannot contain one. A file that cannot be read is an
 error before the corpus changes. A dependency of an earlier theorem on
 an added one is not read again, so it is missing, as with snapshots
-(`-i`), and `-F`'s flags are only those of the theorems read at start-up.
+(`-i`). Without `<statures>`, the theorems kept keep their flags and the
+added ones have none. A command naming `<statures>`, a file in `-F`'s format,
+gives the flags of all the theorems, kept ones included: it ranks as a
+process started on the changed corpus with `-F <statures>`.
 `predict` then ranks as a process started on the changed corpus would, and
 prints the number of theorems the process holds (see "Versions and views").
 When `<theory>`'s theorems are the last ones (or it has none), no other
