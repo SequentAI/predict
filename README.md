@@ -83,9 +83,10 @@ theorem's typed symbols are still read into memory: they are nested lists of
 varying length, not flat tables, and only `-P` processes read them. It can be
 read only by a `predict` built from the commit that wrote it, on a little-endian host.
 If the snapshot was written by another build, is truncated, is not a
-snapshot, or is malformed (a table or index out of bounds, unsorted or
-holding a number out of range, which `predict` checks of every table before
-using it), `predict` says why on standard error and exits with status 3
+snapshot, or is not the file its writer wrote (its sections do not fill
+the file, or its checksum differs; the writer ends the file with a checksum
+of everything before it, and `predict` reads no table before it matches),
+`predict` says why on standard error and exits with status 3
 before reading anything else, so that a caller can fall back to the text
 files. Since a snapshot holds no feature names, `rforest` cannot export its
 trees (`-x`) from one.
