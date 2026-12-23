@@ -2170,7 +2170,7 @@ n = varint()
 pos += n
 varint()
 head = (pos + 7) // 8 * 8
-sec = [struct.unpack_from("<2Q", data, head + 40 + 16 * k) for k in range(24)]
+sec = [struct.unpack_from("<2Q", data, head + 48 + 16 * k) for k in range(24)]
 NAME_ORDER, SYMS_OFFSETS, SYMS = 2, 7, 8
 SYM_THS_OFFSETS, SYM_THS, POSTINGS, BASES = 10, 11, 15, 16
 def moved_theorem():
@@ -2201,7 +2201,7 @@ open(sys.argv[2], "wb").write(data)
 PY
 }
 corrupt format 'put("<Q", head, 2)'
-corrupt section 'put("<Q", head + 40 + 16 * SYMS, sec[SYMS][0] + 4096)'
+corrupt section 'put("<Q", head + 48 + 16 * SYMS, sec[SYMS][0] + 4096)'
 corrupt rows 'put("<Q", sec[SYMS_OFFSETS][0] + 8, 1 << 40)'
 corrupt number 'put("<i", sec[SYMS][0], 1 << 30)'
 corrupt order 'put("<2i", sec[NAME_ORDER][0], *struct.unpack_from("<2i", data, sec[NAME_ORDER][0])[::-1])'
@@ -2213,13 +2213,13 @@ corrupt frequency 'moved_theorem()'
 corrupt repeat 'off = struct.unpack_from("<%dQ" % (sec[SYMS_OFFSETS][1] // 8), data, sec[SYMS_OFFSETS][0])
 i = next(i for i in range(len(off) - 1) if off[i + 1] - off[i] >= 2)
 put("<i", sec[SYMS][0] + 4 * (off[i] + 1), *struct.unpack_from("<i", data, sec[SYMS][0] + 4 * off[i]))'
-# the naive Bayes counts only with a method that reads them
-for c in "format:of format 2" "section:" "rows:offsets are malformed" \
-         "number:out of range" "order:not sorted" "longer:longer than its contents" \
-         "count:naive Bayes counts are malformed:nbayes" \
-         "base:naive Bayes counts are malformed:mesh" \
-         "repeat:features differ from its sorted features:nbayes" \
-         "frequency:feature frequencies differ from its features:nbayes"; do
+# a changed byte of any table is refused whatever the method, and a changed
+# header or section table by its own check
+for c in "format:of format 2" "section:" "rows:checksum differs" \
+         "number:checksum differs" "order:checksum differs" \
+         "longer:longer than its contents" "count:checksum differs:nbayes" \
+         "base:checksum differs:mesh" "repeat:checksum differs:nbayes" \
+         "frequency:checksum differs:cosine"; do
   [ -n "$msg" ] && break
   snap=${c%%:*} why=${c#*:} method=cosine
   case $why in *:*) method=${why#*:} why=${why%%:*} ;; esac
@@ -2230,15 +2230,6 @@ for c in "format:of format 2" "section:" "rows:offsets are malformed" \
      [ "$(wc -l < "$WORK/stderr")" -ne 1 ]; then
     msg="$snap: exit status $status, stderr '$(cat "$WORK/stderr")'"
   fi
-done
-# methods that read no naive Bayes counts start on a snapshot whose counts
-# are corrupt, ranking as on the snapshot itself
-want=$(checked none -i "$WORK/lists.snap" -p cosine -n 16 < "$DATA/lists.queries")
-for snap in count base; do
-  [ -n "$msg" ] && break
-  out=$(checked none -i "$WORK/$snap.snap" -p cosine -n 16 < "$DATA/lists.queries")
-  [ -n "$want" ] && [ "$out" = "$want" ] ||
-    msg="cosine on the snapshot with a corrupt $snap: '$out', not '$want'"
 done
 # private_memory <snapshot>: the anonymous memory in kB of a cosine process
 # started on <snapshot>, once it has learned: its own memory, which the

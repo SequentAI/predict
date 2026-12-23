@@ -23,8 +23,9 @@
 // Layout: the magic line; the version (a string) and 1 if it keeps typed
 // symbols apart (-P with knn, mash or mesh) else 0, each a number; zeros up
 // to a multiple of 8 bytes; then the header, of 8-byte numbers: the format
-// (3), the numbers of theorems, features and typed symbols, the -d naive Bayes
-// learned its counts with (LearnedCounts), and the offset
+// (4), the numbers of theorems, features and typed symbols, the -d naive Bayes
+// learned its counts with (LearnedCounts), the checksum of the bytes after the
+// section table (the first section starts there, or later), and the offset
 // and length in bytes of each section (Section, in order; offset 0 for an
 // empty one). Each section starts at a multiple of 4096 bytes, and the file
 // ends with the last. A table of rows is two sections: the 8-byte offset of
@@ -53,7 +54,10 @@
 // from the previous one (from 0 for the first), zigzag-encoded.
 
 const string snapshot_magic = "predict snapshot\n";
-const uint64_t snapshot_format = 3;
+const uint64_t snapshot_format = 4;
+// the header: the format, the numbers of theorems, features and typed
+// symbols, the -d, and the checksum of everything after the section table
+const size_t snapshot_header_words = 6;
 const uint64_t snapshot_page = 4096;
 
 enum Section {
@@ -82,6 +86,29 @@ struct Corpus {
   TypedTable *split;
   LearnedCounts &counts;
 };
+
+// A checksum of [len] bytes: four lanes of multiply and xor-shift over their
+// 8-byte words, the last bytes zero-padded to a word, and the lanes combined.
+uint64_t checksum(const char* data, size_t len) {
+  const uint64_t k = 0x9E3779B97F4A7C15ull;
+  uint64_t lane[4] = {1, 2, 3, 4};
+  size_t i = 0;
+  auto mix = [&](uint64_t& l, uint64_t w) { l = (l ^ w) * k; l ^= l >> 29; };
+  for (; i + 32 <= len; i += 32)
+    for (int j = 0; j < 4; ++j) {
+      uint64_t w;
+      memcpy(&w, data + i + 8 * j, 8);
+      mix(lane[j], w);
+    }
+  for (; i < len; i += 8) {
+    uint64_t w = 0;
+    memcpy(&w, data + i, min<size_t>(8, len - i));
+    mix(lane[0], w);
+  }
+  uint64_t sum = len;
+  for (const uint64_t l : lane) mix(sum, l);
+  return sum;
+}
 
 bool little_endian() {
   const uint16_t one = 1;
@@ -202,9 +229,10 @@ void write_snapshot(const string &fname, const string &version,
   string& buf = w.buf;
   buf.resize((buf.size() + 7) / 8 * 8, '\0');
   const size_t header = buf.size();
-  buf.resize(header + 8 * (5 + 2 * SECTIONS), '\0');
+  const size_t body = header + 8 * (snapshot_header_words + 2 * SECTIONS);
+  buf.resize(body, '\0');
   vector<uint64_t> h{snapshot_format, uint64_t(n), uint64_t(c.features.size()),
-    uint64_t(c.split ? c.split->features.size() : 0), uint64_t(max_deps)};
+    uint64_t(c.split ? c.split->features.size() : 0), uint64_t(max_deps), 0};
   for (const auto& sec : s) {
     if (sec.empty()) {
       h.push_back(0);
@@ -217,6 +245,7 @@ void write_snapshot(const string &fname, const string &version,
     h.push_back(sec.size());
     buf += sec;
   }
+  h[snapshot_header_words - 1] = checksum(buf.data() + body, buf.size() - body);
   for (size_t k = 0; k < h.size(); ++k)
     memcpy(&buf[header + 8 * k], &h[k], 8);
 
@@ -343,91 +372,12 @@ class SnapshotSections {
     const uint64_t* table;
 };
 
-// Checks that section [off] holds the offsets of [n] rows of [size]
-// elements in all: why not, or "".
-string check_offsets(const SnapshotSections &s, Section off, uint64_t n,
-  uint64_t size) {
-  if (s.bytes(off) != 8 * (n + 1)) return "its section table is malformed";
-  const uint64_t* o = s.at<uint64_t>(off);
-  if (o[0] != 0 || o[n] != size) return "a table's offsets are malformed";
-  for (uint64_t r = 0; r < n; ++r)
-    if (o[r] > o[r + 1]) return "a table's offsets are malformed";
-  return "";
-}
-
-// Checks the table whose sections [off] and [data] give [n] rows of numbers
-// below [bound]: why it is malformed, or "".
-string check_rows(const SnapshotSections &s, Section off, Section data,
-  uint64_t n, uint64_t bound) {
-  if (s.bytes(data) % 4 != 0) return "its section table is malformed";
-  const string why = check_offsets(s, off, n, s.bytes(data) / 4);
-  if (!why.empty()) return why;
-  const uint64_t* o = s.at<uint64_t>(off);
-  const int32_t* d = s.at<int32_t>(data);
-  for (uint64_t k = 0; k < o[n]; ++k)
-    if (d[k] < 0 || uint64_t(d[k]) >= bound) return "a number is out of range";
-  return "";
-}
-
-// Checks the [n] hashes and numbers of the sections [hashes] and [ids]: why
-// they are not n distinct hashes in increasing order, numbered 0 to n - 1, or
-// "". [what] names them.
-string check_index(const SnapshotSections &s, Section hashes, Section ids,
-  uint64_t n, const string &what) {
-  if (s.bytes(hashes) != 8 * n || s.bytes(ids) != 4 * n)
-    return "its section table is malformed";
-  const uint64_t* h = s.at<uint64_t>(hashes);
-  for (uint64_t k = 1; k < n; ++k) {
-    if (h[k - 1] == h[k]) return what + " hash occurs twice";
-    if (h[k - 1] > h[k])
-      return "its " + what.substr(2) + " index is not sorted";
-  }
-  const int32_t* id = s.at<int32_t>(ids);
-  vector<char> seen(n, 0);
-  for (uint64_t k = 0; k < n; ++k) {
-    if (id[k] < 0 || uint64_t(id[k]) >= n) return "a number is out of range";
-    if (seen[id[k]]++) return what + " number occurs twice";
-  }
-  return "";
-}
-
-// Checks naive Bayes' postings and bases for [n] theorems and [nsyms]
-// features: each feature's pairs whole varints, of a theorem below n, in
-// increasing order, and a positive count, and two doubles a theorem. Returns
-// why they are malformed, or "".
-string check_counts(const SnapshotSections &s, uint64_t n, uint64_t nsyms) {
-  if (s.bytes(BASES) != 16 * n) return "its section table is malformed";
-  const string why = check_offsets(s, POSTINGS_OFFSETS, nsyms,
-    s.bytes(POSTINGS));
-  if (!why.empty()) return why;
-  const char* malformed = "its naive Bayes counts are malformed";
-  const double* bases = s.at<double>(BASES);
-  for (uint64_t k = 0; k < 2 * n; ++k)
-    if (!isfinite(bases[k])) return malformed;
-  // a count of theorem i is at most its use count 1000 + |users of i|,
-  // which bounds the logarithms naive Bayes looks up
-  const uint64_t* users = s.at<uint64_t>(USERS_OFFSETS);
-  const uint64_t* o = s.at<uint64_t>(POSTINGS_OFFSETS);
-  const char* p = s.at<char>(POSTINGS);
-  for (uint64_t f = 0; f < nsyms; ++f) {
-    SnapshotReader r(string_view(p + o[f], o[f + 1] - o[f]));
-    // the theorems before the next pair's
-    uint64_t before = 0, d, count;
-    while (r.left() > 0) {
-      if (!r.number(d) || !r.number(count) || d >= n - before || count < 1 ||
-          count > 1000 + users[before + d + 1] - users[before + d])
-        return malformed;
-      before += d + 1;
-    }
-  }
-  return "";
-}
-
 // Fills the empty tables of [c] from the snapshot [fname] if predict
 // [version] wrote it, mapping the file for as long as the process runs, and
 // with [counts] its naive Bayes counts too (which other methods never read,
-// so they are neither checked nor mapped). Returns why the snapshot cannot be
-// used, or "" once it is read.
+// so they are not mapped). Returns why the snapshot cannot be used, or ""
+// once it is read; one that is not the file its writer wrote, as its checksum
+// shows, is refused before any table is read.
 string read_snapshot(const string &fname, const string &version, Corpus &c,
   bool counts) {
   const int fd = open(fname.c_str(), O_RDONLY);
@@ -463,7 +413,7 @@ string read_snapshot(const string &fname, const string &version, Corpus &c,
   if (!little_endian()) return "this host is big-endian";
 
   const size_t header = (r.at() + 7) / 8 * 8;
-  if (size < header || size - header < 8 * (5 + 2 * SECTIONS))
+  if (size < header || size - header < 8 * (snapshot_header_words + 2 * SECTIONS))
     return "truncated";
   const uint64_t* h = reinterpret_cast<const uint64_t*>(file + header);
   if (h[0] != snapshot_format)
@@ -474,8 +424,9 @@ string read_snapshot(const string &fname, const string &version, Corpus &c,
   if (n > INT32_MAX || nsyms > INT32_MAX || ntyped > INT32_MAX ||
       max_deps > uint64_t(LONG_MAX) || (!c.split && ntyped != 0))
     return "its header is malformed";
-  const uint64_t* table = h + 5;
-  uint64_t end = header + 8 * (5 + 2 * SECTIONS);
+  const uint64_t* table = h + snapshot_header_words;
+  const size_t body = header + 8 * (snapshot_header_words + 2 * SECTIONS);
+  uint64_t end = body;
   for (int k = 0; k < SECTIONS; ++k) {
     const uint64_t off = table[2 * k], len = table[2 * k + 1];
     if (len == 0 && off == 0) continue;
@@ -485,63 +436,15 @@ string read_snapshot(const string &fname, const string &version, Corpus &c,
     end = off + len;
   }
   if (end != size) return "longer than its contents";
+  if (checksum(file + body, size - body) != h[snapshot_header_words - 1])
+    return "corrupt: its checksum differs";
 
   const SnapshotSections s(file, table);
   if (s.bytes(NAME_ORDER) != 4 * n) return "its section table is malformed";
-  string why = check_offsets(s, NAME_OFFSETS, n, s.bytes(NAMES));
-  if (!why.empty()) return why;
   c.names.map(s.at<uint64_t>(NAME_OFFSETS), s.at<char>(NAMES),
     s.at<int32_t>(NAME_ORDER), n);
-  const int32_t* order = s.at<int32_t>(NAME_ORDER);
-  for (uint64_t k = 0; k < n; ++k) {
-    if (order[k] < 0 || uint64_t(order[k]) >= n)
-      return "a number is out of range";
-    if (k == 0) continue;
-    const string_view a = c.names[order[k - 1]], b = c.names[order[k]];
-    if (a == b) return "theorem `" + string(b) + "' occurs twice";
-    if (a > b) return "its theorem index is not sorted";
-  }
-
-  why = check_index(s, FEATURE_HASHES, FEATURE_IDS, nsyms, "a feature");
-  if (why.empty()) why = check_rows(s, DEPS_OFFSETS, DEPS, n, n);
-  if (why.empty()) why = check_rows(s, SYMS_OFFSETS, SYMS, n, nsyms);
-  if (why.empty()) why = check_rows(s, SYM_THS_OFFSETS, SYM_THS, nsyms, n);
-  if (why.empty() && s.bytes(SORTED_SYMS) != s.bytes(SYMS))
-    why = "its section table is malformed";
-  if (why.empty() && counts) why = check_rows(s, USERS_OFFSETS, USERS, n, n);
-  if (why.empty() && counts) why = check_counts(s, n, nsyms);
-  if (!why.empty()) return why;
   const uint64_t* syms_off = s.at<uint64_t>(SYMS_OFFSETS);
   const int32_t* sorted = s.at<int32_t>(SORTED_SYMS);
-  for (uint64_t i = 0; i < n; ++i)
-    for (uint64_t k = syms_off[i]; k < syms_off[i + 1]; ++k)
-      if (sorted[k] < 0 || uint64_t(sorted[k]) >= nsyms ||
-          (k > syms_off[i] && sorted[k - 1] >= sorted[k]))
-        return "its sorted features are malformed";
-  // naive Bayes counts a theorem's features from its SYMS row, so a
-  // repeated one would count above the theorem's use count: the row must
-  // hold the sorted row's features, each once; and it takes a feature's
-  // frequency from its SYM_THS row's length, which must be the number of
-  // theorems having it
-  if (counts) {
-    const int32_t* syms = s.at<int32_t>(SYMS);
-    // the last row each feature was seen in, and in how many rows
-    vector<int32_t> seen(nsyms, -1);
-    vector<uint64_t> rows(nsyms, 0);
-    for (uint64_t i = 0; i < n; ++i)
-      for (uint64_t k = syms_off[i]; k < syms_off[i + 1]; ++k) {
-        if (seen[syms[k]] == int32_t(i) ||
-            !binary_search(sorted + syms_off[i], sorted + syms_off[i + 1],
-              syms[k]))
-          return "its features differ from its sorted features";
-        seen[syms[k]] = i;
-        ++rows[syms[k]];
-      }
-    const uint64_t* ths_off = s.at<uint64_t>(SYM_THS_OFFSETS);
-    for (uint64_t f = 0; f < nsyms; ++f)
-      if (ths_off[f + 1] - ths_off[f] != rows[f])
-        return "its feature frequencies differ from its features";
-  }
   c.features.map(s.at<uint64_t>(FEATURE_HASHES), s.at<int32_t>(FEATURE_IDS),
     nsyms);
   c.deps.map(s.at<uint64_t>(DEPS_OFFSETS), s.at<int32_t>(DEPS), n);
@@ -566,12 +469,6 @@ string read_snapshot(const string &fname, const string &version, Corpus &c,
       if (s.bytes(Section(k)) != 0) return "its section table is malformed";
     return "";
   }
-  why = check_index(s, TYPED_HASHES, TYPED_IDS, ntyped, "a typed symbol's");
-  if (why.empty())
-    why = check_rows(s, TYPED_SYMS_OFFSETS, TYPED_SYMS, n, ntyped);
-  if (why.empty())
-    why = check_rows(s, TYPED_THS_OFFSETS, TYPED_THS, ntyped, n);
-  if (!why.empty()) return why;
   TypedTable& t = *c.split;
   t.features.map(s.at<uint64_t>(TYPED_HASHES), s.at<int32_t>(TYPED_IDS),
     ntyped);
