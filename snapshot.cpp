@@ -23,12 +23,12 @@
 // Layout: the magic line; the version (a string) and 1 if it keeps typed
 // symbols apart (-P with knn, mash or mesh) else 0, each a number; zeros up
 // to a multiple of 8 bytes; then the header, of 8-byte numbers: the format
-// (4), the numbers of theorems, features and typed symbols, the -d naive Bayes
-// learned its counts with (LearnedCounts), the checksum of the bytes after the
-// section table (the first section starts there, or later), and the offset
+// (3), the numbers of theorems, features and typed symbols, the -d naive Bayes
+// learned its counts with (LearnedCounts), and the offset
 // and length in bytes of each section (Section, in order; offset 0 for an
 // empty one). Each section starts at a multiple of 4096 bytes, and the file
-// ends with the last. A table of rows is two sections: the 8-byte offset of
+// ends with the last, then an 8-byte checksum of every byte before it. A
+// table of rows is two sections: the 8-byte offset of
 // each row's first element in the second, then the number of elements, and
 // the rows' 4-byte elements. The sections are the theorem names (offsets and
 // texts), the theorem numbers in increasing order of name, the feature hashes
@@ -54,10 +54,10 @@
 // from the previous one (from 0 for the first), zigzag-encoded.
 
 const string snapshot_magic = "predict snapshot\n";
-const uint64_t snapshot_format = 4;
+const uint64_t snapshot_format = 3;
 // the header: the format, the numbers of theorems, features and typed
-// symbols, the -d, and the checksum of everything after the section table
-const size_t snapshot_header_words = 6;
+// symbols, and the -d
+const size_t snapshot_header_words = 5;
 const uint64_t snapshot_page = 4096;
 
 enum Section {
@@ -229,10 +229,9 @@ void write_snapshot(const string &fname, const string &version,
   string& buf = w.buf;
   buf.resize((buf.size() + 7) / 8 * 8, '\0');
   const size_t header = buf.size();
-  const size_t body = header + 8 * (snapshot_header_words + 2 * SECTIONS);
-  buf.resize(body, '\0');
+  buf.resize(header + 8 * (snapshot_header_words + 2 * SECTIONS), '\0');
   vector<uint64_t> h{snapshot_format, uint64_t(n), uint64_t(c.features.size()),
-    uint64_t(c.split ? c.split->features.size() : 0), uint64_t(max_deps), 0};
+    uint64_t(c.split ? c.split->features.size() : 0), uint64_t(max_deps)};
   for (const auto& sec : s) {
     if (sec.empty()) {
       h.push_back(0);
@@ -245,9 +244,10 @@ void write_snapshot(const string &fname, const string &version,
     h.push_back(sec.size());
     buf += sec;
   }
-  h[snapshot_header_words - 1] = checksum(buf.data() + body, buf.size() - body);
   for (size_t k = 0; k < h.size(); ++k)
     memcpy(&buf[header + 8 * k], &h[k], 8);
+  const uint64_t sum = checksum(buf.data(), buf.size());
+  buf.append(reinterpret_cast<const char*>(&sum), 8);
 
   // A process started on [fname] maps it: write a new file, created here
   // (never one found at its path), and rename it over [fname], so that the
@@ -425,8 +425,7 @@ string read_snapshot(const string &fname, const string &version, Corpus &c,
       max_deps > uint64_t(LONG_MAX) || (!c.split && ntyped != 0))
     return "its header is malformed";
   const uint64_t* table = h + snapshot_header_words;
-  const size_t body = header + 8 * (snapshot_header_words + 2 * SECTIONS);
-  uint64_t end = body;
+  uint64_t end = header + 8 * (snapshot_header_words + 2 * SECTIONS);
   for (int k = 0; k < SECTIONS; ++k) {
     const uint64_t off = table[2 * k], len = table[2 * k + 1];
     if (len == 0 && off == 0) continue;
@@ -435,9 +434,11 @@ string read_snapshot(const string &fname, const string &version, Corpus &c,
     if (off > size || len > size - off) return "truncated";
     end = off + len;
   }
-  if (end != size) return "longer than its contents";
-  if (checksum(file + body, size - body) != h[snapshot_header_words - 1])
-    return "corrupt: its checksum differs";
+  if (size < end + 8) return "truncated";
+  if (size > end + 8) return "longer than its contents";
+  uint64_t sum;
+  memcpy(&sum, file + end, 8);
+  if (checksum(file, end) != sum) return "corrupt: its checksum differs";
 
   const SnapshotSections s(file, table);
   if (s.bytes(NAME_ORDER) != 4 * n) return "its section table is malformed";

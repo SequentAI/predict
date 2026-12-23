@@ -2170,7 +2170,7 @@ n = varint()
 pos += n
 varint()
 head = (pos + 7) // 8 * 8
-sec = [struct.unpack_from("<2Q", data, head + 48 + 16 * k) for k in range(24)]
+sec = [struct.unpack_from("<2Q", data, head + 40 + 16 * k) for k in range(24)]
 NAME_ORDER, SYMS_OFFSETS, SYMS = 2, 7, 8
 SYM_THS_OFFSETS, SYM_THS, POSTINGS, BASES = 10, 11, 15, 16
 def moved_theorem():
@@ -2201,7 +2201,9 @@ open(sys.argv[2], "wb").write(data)
 PY
 }
 corrupt format 'put("<Q", head, 2)'
-corrupt section 'put("<Q", head + 48 + 16 * SYMS, sec[SYMS][0] + 4096)'
+corrupt section 'put("<Q", head + 40 + 16 * SYMS, sec[SYMS][0] + 4096)'
+corrupt features 'put("<Q", head + 16, struct.unpack_from("<Q", data, head + 16)[0] + 1)'
+corrupt length 'put("<Q", head + 40 + 16 * SYMS + 8, sec[SYMS][1] - 4)'
 corrupt rows 'put("<Q", sec[SYMS_OFFSETS][0] + 8, 1 << 40)'
 corrupt number 'put("<i", sec[SYMS][0], 1 << 30)'
 corrupt order 'put("<2i", sec[NAME_ORDER][0], *struct.unpack_from("<2i", data, sec[NAME_ORDER][0])[::-1])'
@@ -2213,9 +2215,10 @@ corrupt frequency 'moved_theorem()'
 corrupt repeat 'off = struct.unpack_from("<%dQ" % (sec[SYMS_OFFSETS][1] // 8), data, sec[SYMS_OFFSETS][0])
 i = next(i for i in range(len(off) - 1) if off[i + 1] - off[i] >= 2)
 put("<i", sec[SYMS][0] + 4 * (off[i] + 1), *struct.unpack_from("<i", data, sec[SYMS][0] + 4 * off[i]))'
-# a changed byte of any table is refused whatever the method, and a changed
-# header or section table by its own check
-for c in "format:of format 2" "section:" "rows:checksum differs" \
+# a changed byte of any table, the header or the section table is refused
+# whatever the method; the format and a moved section by their own checks
+for c in "format:of format 2" "section:" "features:checksum differs" \
+         "length:checksum differs" "rows:checksum differs" \
          "number:checksum differs" "order:checksum differs" \
          "longer:longer than its contents" "count:checksum differs:nbayes" \
          "base:checksum differs:mesh" "repeat:checksum differs:nbayes" \
